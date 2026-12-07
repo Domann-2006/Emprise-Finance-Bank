@@ -873,6 +873,43 @@ export async function executeExternalTransfer(params: {
   }
 }
 
+/**
+ * Admin: Update transaction creation date
+ */
+export async function adminSetTransactionDate(
+  txId: string,
+  newDate: Date,
+  includeLinked = true
+): Promise<void> {
+  const activeDb = db;
+  if (!isFirebaseConfigured() || !activeDb) {
+    if (isMockEnabled) {
+      mockStorage.setTransactionDate(txId, newDate, includeLinked);
+      window.dispatchEvent(new Event('emprise_storage_updated'));
+      return;
+    }
+    throw new Error('Firebase is not configured.');
+  }
+
+  const txRef = doc(activeDb, 'transactions', txId);
+  const txSnap = await getDoc(txRef);
+  if (!txSnap.exists()) {
+    throw new Error('Transaction not found.');
+  }
+
+  const txData = txSnap.data();
+  const batch = writeBatch(activeDb);
+  const newTimestamp = Timestamp.fromDate(newDate);
+
+  batch.update(txRef, { createdAt: newTimestamp });
+
+  if (includeLinked && txData.linkedTransactionId) {
+    const linkedRef = doc(activeDb, 'transactions', txData.linkedTransactionId);
+    batch.update(linkedRef, { createdAt: newTimestamp });
+  }
+
+  await batch.commit();
+}
 
 /**
  * Admin: Update customer status ("active" | "disabled" | "closed")

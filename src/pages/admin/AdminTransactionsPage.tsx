@@ -8,6 +8,7 @@ import { TransactionBadge } from '../../components/common/StatusBadge';
 import { TableRowSkeleton } from '../../components/common/SkeletonLoader';
 import { ErrorState } from '../../components/common/ErrorState';
 import { getFriendlyError, withTimeout } from '../../utils/errorMessages';
+import { adminSetTransactionDate } from '../../services/banking';
 import {
   Receipt,
   Search,
@@ -15,17 +16,96 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   TrendingUp,
+  CalendarClock,
 } from 'lucide-react';
+
+function toLocalInputValue(input: any): string {
+  let date: Date;
+  if (!input) {
+    date = new Date();
+  } else if (typeof input?.toDate === 'function') {
+    date = input.toDate();
+  } else if (input instanceof Date) {
+    date = input;
+  } else if (typeof input === 'number') {
+    date = new Date(input);
+  } else if (typeof input === 'string') {
+    const parsed = new Date(input);
+    date = isNaN(parsed.getTime()) ? new Date() : parsed;
+  } else if (typeof input?.seconds === 'number') {
+    date = new Date(input.seconds * 1000);
+  } else {
+    date = new Date();
+  }
+
+  if (isNaN(date.getTime())) {
+    date = new Date();
+  }
+
+  const YYYY = date.getFullYear();
+  const MM = String(date.getMonth() + 1).padStart(2, '0');
+  const DD = String(date.getDate()).padStart(2, '0');
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${YYYY}-${MM}-${DD}T${hh}:${mm}`;
+}
 
 export const AdminTransactionsPage: React.FC = () => {
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<{ title: string; message: string } | null>(null);
 
+  // Date editing state
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editValue, setEditValue] = useState<string>('');
+  const [alsoLinked, setAlsoLinked] = useState<boolean>(true);
+  const [savingDate, setSavingDate] = useState<boolean>(false);
+  const [dateError, setDateError] = useState<string | null>(null);
+
   // Filters
   const [typeFilter, setTypeFilter] = useState<'all' | 'credit' | 'debit' | 'adjustment'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [displayLimit, setDisplayLimit] = useState(15);
+
+  const startEdit = (tx: TransactionRecord) => {
+    setEditingId(tx.id);
+    setEditValue(toLocalInputValue(tx.createdAt));
+    setAlsoLinked(true);
+    setDateError(null);
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setEditValue('');
+    setDateError(null);
+  };
+
+  const saveDate = async () => {
+    if (!editingId) return;
+    if (!editValue) {
+      setDateError('Please enter a valid date and time.');
+      return;
+    }
+    const parsedDate = new Date(editValue);
+    if (isNaN(parsedDate.getTime())) {
+      setDateError('Please enter a valid date and time.');
+      return;
+    }
+
+    setSavingDate(true);
+    setDateError(null);
+    try {
+      await adminSetTransactionDate(editingId, parsedDate, alsoLinked);
+      setEditingId(null);
+      setEditValue('');
+      await load();
+    } catch (err: any) {
+      console.error('Failed to update transaction date:', err);
+      setDateError(err?.message || 'Failed to update transaction date.');
+    } finally {
+      setSavingDate(false);
+    }
+  };
 
   const load = async () => {
     setIsLoading(true);
@@ -182,6 +262,60 @@ export const AdminTransactionsPage: React.FC = () => {
                   <span className="text-outline text-[11px] mt-0.5">
                     {formatDateTime(tx.createdAt)} • Acct #{tx.counterpartyAccount} • Ref: {tx.id}
                   </span>
+
+                  {editingId === tx.id ? (
+                    <div className="mt-2 flex flex-col gap-2 p-2.5 bg-surface-container-low rounded-xl border border-outline-variant/30 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="datetime-local"
+                          value={editValue}
+                          onChange={(e) => setEditValue(e.target.value)}
+                          className="h-8 px-2.5 bg-surface-container-lowest rounded-lg border border-outline-variant/40 text-on-surface text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                        />
+                        <button
+                          type="button"
+                          onClick={saveDate}
+                          disabled={savingDate}
+                          className="h-8 px-3 rounded-lg bg-primary text-on-primary font-semibold text-xs hover:bg-primary/90 transition-colors disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          {savingDate ? 'Saving...' : 'Save date'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelEdit}
+                          disabled={savingDate}
+                          className="h-8 px-2.5 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface-variant font-medium text-xs transition-colors cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+
+                      {tx.linkedTransactionId && (
+                        <label className="flex items-center gap-1.5 text-[11px] text-on-surface-variant cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={alsoLinked}
+                            onChange={(e) => setAlsoLinked(e.target.checked)}
+                            className="rounded border-outline-variant/40 text-primary focus:ring-primary w-3.5 h-3.5"
+                          />
+                          <span>Also update the other side of this transfer</span>
+                        </label>
+                      )}
+
+                      {dateError && (
+                        <p className="text-[11px] text-rose-600 font-medium">{dateError}</p>
+                      )}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => startEdit(tx)}
+                      className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline font-medium mt-1 w-fit cursor-pointer"
+                    >
+                      <CalendarClock className="w-3.5 h-3.5" />
+                      <span>Edit date</span>
+                    </button>
+                  )}
                 </div>
               </div>
 

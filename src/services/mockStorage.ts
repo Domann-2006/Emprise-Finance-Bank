@@ -245,6 +245,22 @@ class MockStorageService {
     }
   }
 
+  setTransactionDate(txId: string, newDate: Date, includeLinked = true): void {
+    const tx = this.transactions.find((t) => t.id === txId);
+    if (!tx) {
+      throw new Error('Transaction not found.');
+    }
+    const isoString = newDate.toISOString();
+    tx.createdAt = isoString;
+    if (includeLinked && tx.linkedTransactionId) {
+      const linked = this.transactions.find((t) => t.id === tx.linkedTransactionId);
+      if (linked) {
+        linked.createdAt = isoString;
+      }
+    }
+    this.saveState();
+  }
+
   clearPendingAch(txId: string, settledAt?: string | number | Date): TransactionRecord | null {
     const tx = this.transactions.find((t) => t.id === txId);
     if (!tx || tx.status === 'cleared') return null;
