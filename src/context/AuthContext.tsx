@@ -14,7 +14,7 @@ import {
   reauthenticateWithCredential,
   User as FirebaseUser,
 } from 'firebase/auth';
-import { doc, getDoc, updateDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, updateDoc, setDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured, isMockEnabled, getSecondaryAuth } from '../services/firebase';
 import { deriveAuthEmail, extractUsername, AUTH_EMAIL_DOMAIN } from '../config/brand';
 import { UserProfile, UserRole, UserStatus, SignUpFormData } from '../types';
@@ -35,6 +35,7 @@ interface AuthContextType {
   login: (username: string, password: string) => Promise<{ success: boolean; role: UserRole; error?: string }>;
   signUp: (formData: SignUpFormData) => Promise<{ success: boolean; accountNumber: string; error?: string }>;
   updateProfile: (updates: Partial<Pick<UserProfile, 'email' | 'phone' | 'address' | 'photoDataUrl'>>) => Promise<{ success: boolean; error?: string }>;
+  changeUsername: (newUsername: string) => Promise<{ success: boolean; error?: string }>;
   setTransferPin: (newPin: string) => Promise<{ success: boolean; error?: string }>;
   changeTransferPin: (currentPin: string, newPin: string) => Promise<{ success: boolean; error?: string }>;
   resetTransferPinWithPassword: (password: string, newPin: string) => Promise<{ success: boolean; error?: string }>;
@@ -206,11 +207,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setError(null);
 
     const cleanUsername = usernameInput.trim().toLowerCase();
-    const derivedEmail = deriveAuthEmail(cleanUsername);
+    let emailToAuth = deriveAuthEmail(cleanUsername);
 
     if (isFirebaseConfigured() && auth && db) {
       try {
-        const cred = await signInWithEmailAndPassword(auth, derivedEmail, passwordInput);
+        try {
+          const uSnap = await getDoc(doc(db, 'usernames', cleanUsername));
+          if (uSnap.exists() && uSnap.data()?.authEmail) {
+            emailToAuth = uSnap.data().authEmail;
+          }
+        } catch (lookupErr) {
+          console.warn('Username lookup check failed, falling back to derived email:', lookupErr);
+        }
+
+        const cred = await signInWithEmailAndPassword(auth, emailToAuth, passwordInput);
         const userDocRef = doc(db, 'users', cred.user.uid);
         const userSnap = await getDoc(userDocRef);
 
@@ -222,6 +232,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         const profile = userSnap.data() as UserProfile;
+
+        // Old usernames must stop working
+        if (profile.role === 'customer' && profile.username.toLowerCase() !== cleanUsername) {
+          await firebaseSignOut(auth);
+          const err = 'Invalid username or password.';
+          setError(err);
+          return { success: false, role: 'customer', error: err };
+        }
+
+        // Backfill usernames doc if missing (non-fatal)
+        try {
+          const profileClean = profile.username.toLowerCase().trim();
+          if (profileClean) {
+            const uRef = doc(db, 'usernames', profileClean);
+            const uSnap = await getDoc(uRef);
+            if (!uSnap.exists()) {
+              await setDoc(uRef, {
+                uid: profile.uid,
+                authEmail: cred.user.email || emailToAuth,
+              });
+            }
+          }
+        } catch (backfillErr) {
+          console.warn('Non-fatal error backfilling usernames record:', backfillErr);
+        }
 
         // Check status right after sign-in: disabled or closed accounts cannot log in!
         if (profile.status === 'disabled' || profile.status === 'closed') {
@@ -411,6 +446,79 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  // Change username handler
+  const changeUsername = async (
+    newUsernameInput: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!user) {
+      return { success: false, error: 'User not signed in.' };
+    }
+
+    let clean = newUsernameInput.trim().toLowerCase();
+    if (clean.startsWith('@')) {
+      clean = clean.slice(1);
+    }
+
+    if (clean.length < 3 || clean.length > 20 || !/^[a-z0-9._-]+$/.test(clean)) {
+      return {
+        success: false,
+        error: 'Username must be 3-20 characters and contain only lowercase letters, numbers, periods, underscores, or hyphens.',
+      };
+    }
+
+    const currentClean = user.username.trim().toLowerCase();
+    if (clean === currentClean) {
+      return { success: true };
+    }
+
+    if (isFirebaseConfigured() && db && auth && auth.currentUser) {
+      try {
+        const newDocRef = doc(db, 'usernames', clean);
+        const newDocSnap = await getDoc(newDocRef);
+        if (newDocSnap.exists()) {
+          return { success: false, error: 'That username is already taken.' };
+        }
+
+        const authEmail = auth.currentUser.email || deriveAuthEmail(currentClean);
+        const batch = writeBatch(db);
+
+        // set usernames/{new} = {uid, authEmail}
+        batch.set(newDocRef, { uid: user.uid, authEmail });
+
+        // delete usernames/{old} if it exists and its uid matches
+        if (currentClean) {
+          const oldDocRef = doc(db, 'usernames', currentClean);
+          const oldDocSnap = await getDoc(oldDocRef);
+          if (oldDocSnap.exists() && oldDocSnap.data()?.uid === user.uid) {
+            batch.delete(oldDocRef);
+          }
+        }
+
+        // update users/{uid} with {username: new, authEmail}
+        const userDocRef = doc(db, 'users', user.uid);
+        batch.update(userDocRef, { username: clean, authEmail });
+
+        await batch.commit();
+
+        setUser((prev) => (prev ? { ...prev, username: clean, authEmail } : null));
+        return { success: true };
+      } catch (err: any) {
+        console.error('Failed to change username:', err);
+        return { success: false, error: err.message || 'Unable to update username.' };
+      }
+    } else if (isMockEnabled) {
+      try {
+        mockStorage.setUsername(user.uid, clean);
+        setUser((prev) => (prev ? { ...prev, username: clean } : null));
+        return { success: true };
+      } catch (err: any) {
+        return { success: false, error: err.message || 'Unable to update username.' };
+      }
+    } else {
+      return { success: false, error: 'Firebase is not configured and preview mode is not enabled.' };
+    }
+  };
+
   // Set 4-digit transfer PIN
   const setTransferPin = async (newPin: string): Promise<{ success: boolean; error?: string }> => {
     if (!user) {
@@ -528,7 +636,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     try {
       if (isFirebaseConfigured() && auth && auth.currentUser && db) {
-        const derivedEmail = deriveAuthEmail(user.username);
+        const derivedEmail = auth.currentUser.email || deriveAuthEmail(user.username);
         const cred = EmailAuthProvider.credential(derivedEmail, password);
         try {
           await reauthenticateWithCredential(auth.currentUser, cred);
@@ -582,6 +690,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         login,
         signUp,
         updateProfile,
+        changeUsername,
         setTransferPin,
         changeTransferPin,
         resetTransferPinWithPassword,

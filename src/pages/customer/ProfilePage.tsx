@@ -48,6 +48,7 @@ export const ProfilePage: React.FC = () => {
   const {
     user,
     updateProfile,
+    changeUsername,
     logout,
     setTransferPin,
     changeTransferPin,
@@ -78,6 +79,7 @@ export const ProfilePage: React.FC = () => {
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
   // Form Fields State with draft persistence
+  const [username, setUsername] = useState(user?.username || '');
   const [email, setEmail, clearEmailDraft] = useDraftState(user?.uid, 'profile_email', user?.email || '');
   const [phone, setPhone, clearPhoneDraft] = useDraftState(user?.uid, 'profile_phone', user?.phone || '');
   const [street, setStreet, clearStreetDraft] = useDraftState(user?.uid, 'profile_street', user?.address?.street || '');
@@ -111,6 +113,7 @@ export const ProfilePage: React.FC = () => {
 
   // Field validation errors
   const [fieldErrors, setFieldErrors] = useState<{
+    username?: string;
     email?: string;
     phone?: string;
     street?: string;
@@ -142,6 +145,7 @@ export const ProfilePage: React.FC = () => {
   const [isPinSubmitting, setIsPinSubmitting] = useState(false);
 
   const resetProfileFields = () => {
+    setUsername(user?.username || '');
     setEmail(user?.email || '');
     setPhone(user?.phone || '');
     setStreet(user?.address?.street || '');
@@ -162,6 +166,7 @@ export const ProfilePage: React.FC = () => {
 
   useEffect(() => {
     if (user && !isEditing) {
+      setUsername(user.username || '');
       setEmail(user.email || '');
       setPhone(user.phone || '');
       setStreet(user.address?.street || '');
@@ -335,6 +340,19 @@ export const ProfilePage: React.FC = () => {
     }
 
     const errs: typeof fieldErrors = {};
+
+    let cleanUsername = username.trim().toLowerCase();
+    if (cleanUsername.startsWith('@')) {
+      cleanUsername = cleanUsername.slice(1);
+    }
+    if (!cleanUsername) {
+      errs.username = 'Username is required.';
+    } else if (cleanUsername.length < 3 || cleanUsername.length > 20) {
+      errs.username = 'Username must be 3 to 20 characters.';
+    } else if (!/^[a-z0-9._-]+$/.test(cleanUsername)) {
+      errs.username = 'Only lowercase letters, numbers, periods, underscores, or hyphens allowed.';
+    }
+
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     const cleanEmail = email.trim();
     const cleanPhone = phone.trim();
@@ -383,6 +401,15 @@ export const ProfilePage: React.FC = () => {
 
     setFieldErrors({});
     setIsSaving(true);
+
+    if (user?.username && cleanUsername !== user.username.trim().toLowerCase()) {
+      const uRes = await changeUsername(cleanUsername);
+      if (!uRes.success) {
+        setIsSaving(false);
+        setFieldErrors({ username: uRes.error || 'Failed to update username.' });
+        return;
+      }
+    }
 
     const res = await updateProfile({
       email: cleanEmail,
@@ -564,7 +591,7 @@ export const ProfilePage: React.FC = () => {
 
     if (isFirebaseConfigured() && auth && auth.currentUser && user) {
       try {
-        const derivedEmail = deriveAuthEmail(user.username);
+        const derivedEmail = auth.currentUser.email || deriveAuthEmail(user.username);
         const credential = EmailAuthProvider.credential(derivedEmail, currentPassword);
         // Re-authenticate first as specified
         await reauthenticateWithCredential(auth.currentUser, credential);
@@ -624,9 +651,9 @@ export const ProfilePage: React.FC = () => {
 
       {/* Profile Overview Card */}
       <div className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/30 shadow-xs flex flex-col gap-5">
-        <div className="flex items-center justify-between pb-4 border-b border-outline-variant/20">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div className="relative" ref={photoMenuRef}>
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-outline-variant/20">
+          <div className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">
+            <div className="relative shrink-0" ref={photoMenuRef}>
               <button
                 type="button"
                 onClick={() => setPhotoMenuOpen((prev) => !prev)}
@@ -723,20 +750,20 @@ export const ProfilePage: React.FC = () => {
               )}
             </div>
 
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg font-bold text-on-surface break-words">{user?.name}</h2>
+            <div className="min-w-0 flex-1">
+              <h2 className="text-lg font-bold text-on-surface leading-tight break-words">{user?.name}</h2>
+              <div className="flex flex-wrap items-center gap-2 mt-1">
+                <span className="text-xs font-mono text-primary font-medium">@{user?.username}</span>
                 {user?.status && <UserStatusBadge status={user.status} />}
               </div>
-              <span className="text-xs font-mono text-primary font-medium block truncate">@{user?.username}</span>
-              <div className="flex items-center gap-1.5 text-[11px] text-on-surface-variant mt-0.5">
-                <Lock className="w-3 h-3 text-on-surface-variant/70 shrink-0" />
+              <div className="flex items-start gap-1.5 text-[11px] text-on-surface-variant mt-1.5">
+                <Lock className="w-3 h-3 text-on-surface-variant/70 shrink-0 mt-0.5" />
                 <span>To change your legal name, contact Member Care.</span>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className={`${isEditing ? 'hidden sm:flex' : 'flex'} items-center gap-2 shrink-0`}>
             {!isEditing ? (
               <button
                 type="button"
@@ -744,7 +771,7 @@ export const ProfilePage: React.FC = () => {
                   resetProfileFields();
                   setIsEditing(true);
                 }}
-                className="h-9 px-3.5 rounded-xl border border-outline-variant/40 hover:bg-surface-container text-xs font-semibold text-primary flex items-center gap-1.5 transition-colors active:scale-[0.98]"
+                className="h-11 w-full justify-center sm:h-9 sm:w-auto px-4 rounded-xl border border-outline-variant/40 hover:bg-surface-container text-xs font-semibold text-primary flex items-center gap-1.5 transition-colors active:scale-[0.98]"
               >
                 <Pencil className="w-3.5 h-3.5" />
                 <span>Edit</span>
@@ -878,6 +905,50 @@ export const ProfilePage: React.FC = () => {
         {/* Form Fields: Edit Mode vs View Mode */}
         {isEditing ? (
           <form onSubmit={handleSaveProfile} className="space-y-4 pt-1">
+            {/* Username Field */}
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-on-surface" htmlFor="profileUsername">
+                Username *
+              </label>
+              <div
+                className={`flex items-center h-11 px-3.5 bg-surface-container-low rounded-xl border transition-colors ${
+                  fieldErrors.username
+                    ? 'border-error ring-1 ring-error/20 bg-surface-container-lowest'
+                    : 'border-outline-variant/30 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 focus-within:bg-surface-container-lowest'
+                }`}
+              >
+                <span className="text-sm font-mono text-on-surface-variant select-none mr-1">
+                  @
+                </span>
+                <input
+                  id="profileUsername"
+                  type="text"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck="false"
+                  maxLength={20}
+                  value={username}
+                  onChange={(e) => {
+                    const val = e.target.value.toLowerCase().replace(/\s+/g, '');
+                    setUsername(val.startsWith('@') ? val.slice(1) : val);
+                    if (fieldErrors.username) {
+                      setFieldErrors((p) => ({ ...p, username: undefined }));
+                    }
+                  }}
+                  placeholder="username"
+                  disabled={isSaving}
+                  className="w-full bg-transparent text-sm font-mono text-on-surface focus:outline-none"
+                />
+              </div>
+              {fieldErrors.username ? (
+                <p className="text-xs text-error font-medium mt-1">{fieldErrors.username}</p>
+              ) : (
+                <p className="text-[11px] text-on-surface-variant mt-1">
+                  You log in with this. 3 to 20 letters, numbers, . _ or -
+                </p>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               {/* Contact Email */}
               <div className="space-y-1">
@@ -1061,7 +1132,7 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             {/* Mobile-only form buttons inside the card */}
-            <div className="flex sm:hidden items-center justify-end gap-2 pt-3 border-t border-outline-variant/20">
+            <div className="grid grid-cols-2 gap-2 pt-3 border-t border-outline-variant/20 sm:hidden">
               <button
                 type="button"
                 disabled={isSaving}
@@ -1069,11 +1140,12 @@ export const ProfilePage: React.FC = () => {
                   resetProfileFields();
                   setIsEditing(false);
                 }}
-                className="h-11 px-4 rounded-xl border border-outline-variant/40 hover:bg-surface-container text-xs font-medium text-on-surface-variant transition-colors disabled:opacity-50"
+                className="h-12 w-full justify-center rounded-xl border border-outline-variant/40 hover:bg-surface-container text-sm font-medium text-on-surface-variant flex items-center transition-colors disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
               <div
+                className="contents"
                 onClick={() => {
                   if (!isOnline) triggerOfflineShake();
                 }}
@@ -1081,7 +1153,7 @@ export const ProfilePage: React.FC = () => {
                 <button
                   type="submit"
                   disabled={isSaving || !isOnline}
-                  className="h-11 px-5 rounded-xl bg-primary hover:bg-primary/90 text-on-primary text-xs font-bold shadow-xs flex items-center gap-1.5 transition-all active:scale-[0.98] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                  className="h-12 w-full justify-center rounded-xl bg-primary hover:bg-primary/90 text-on-primary text-sm font-bold shadow-xs flex items-center gap-1.5 transition-all active:scale-[0.98] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
                 >
                   {isSaving ? (
                     <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />

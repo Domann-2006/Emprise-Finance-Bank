@@ -18,6 +18,7 @@ export interface UserProfile {
   uid: string;
   name: string;
   username: string;
+  authEmail?: string;
   email: string; // Contact email
   dob: string;
   phone: string;

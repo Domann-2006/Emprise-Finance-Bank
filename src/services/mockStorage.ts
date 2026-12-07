@@ -348,6 +348,20 @@ class MockStorageService {
     return this.users.find(u => u.uid === uid) || null;
   }
 
+  setUsername(uid: string, newUsername: string): void {
+    const clean = newUsername.trim().toLowerCase();
+    const existing = this.users.find((u) => u.username.toLowerCase() === clean && u.uid !== uid);
+    if (existing) {
+      throw new Error('That username is already taken.');
+    }
+    const user = this.users.find((u) => u.uid === uid);
+    if (!user) {
+      throw new Error('User not found.');
+    }
+    user.username = clean;
+    this.saveState();
+  }
+
   getUserByUsername(username: string): UserProfile | null {
     const clean = username.trim().toLowerCase();
     return this.users.find(u => u.username.toLowerCase() === clean) || null;

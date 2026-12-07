@@ -75,6 +75,14 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    match /usernames/{username} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isAdmin() || (isSignedIn() && request.resource.data.uid == request.auth.uid);
+      allow update: if false;
+      allow delete: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+    }
+
     // Account Directory: readable by signed-in users, create-only for non-admins
     match /accountDirectory/{accountNumber} {
       allow read: if isSignedIn();
